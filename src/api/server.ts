@@ -785,6 +785,21 @@ Format output JSON WAJIB:
       const latest = await prdService.getLatestPRD(id);
       return { result, latest };
     } catch (err: any) {
+      const rawMsg = String(err?.message || '');
+      const isRateLimit =
+        err?.status === 429 ||
+        rawMsg.includes('"code":429') ||
+        rawMsg.includes('RESOURCE_EXHAUSTED') ||
+        rawMsg.toLowerCase().includes('kuota permintaan ai');
+
+      if (isRateLimit) {
+        const retryMatch = rawMsg.match(/retry in\s+([\d.]+)s/i) || rawMsg.match(/sekitar\s+(\d+)\s+detik/i);
+        const waitSec = retryMatch ? Math.ceil(parseFloat(retryMatch[1])) : 60;
+        return reply.code(429).send({
+          error: `Kuota permintaan AI per menit sedang penuh. Silakan tunggu sekitar ${waitSec} detik lalu coba lagi.`,
+        });
+      }
+
       return reply.code(500).send({ error: err.message });
     }
   });

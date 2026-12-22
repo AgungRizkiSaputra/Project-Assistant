@@ -7,6 +7,30 @@ import {
 } from './provider.interface.js';
 import { logger } from '../config/logger.js';
 
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export function isGeminiRateLimitError(error: any): boolean {
+  const status = error?.status ?? error?.code;
+  const msg = String(error?.message || error || '');
+  return (
+    status === 429 ||
+    msg.includes('"code":429') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.toLowerCase().includes('exceeded your current quota') ||
+    msg.toLowerCase().includes('rate limit')
+  );
+}
+
+export function formatFriendlyGeminiError(error: any): string {
+  const msg = String(error?.message || error || '');
+  if (isGeminiRateLimitError(error)) {
+    const retryMatch = msg.match(/retry in\s+([\d.]+)s/i) || msg.match(/"retryDelay"\s*:\s*"(\d+)s"/i);
+    const waitSec = retryMatch ? Math.ceil(parseFloat(retryMatch[1])) : 60;
+    return `Kuota permintaan AI per menit (Free Tier) sedang penuh. Silakan tunggu sekitar ${waitSec} detik lalu coba lagi.`;
+  }
+  return msg || 'Terjadi kesalahan saat menghubungi layanan AI.';
+}
+
 export class GeminiProvider implements IAIProvider {
   readonly name = 'gemini';
   private client: GoogleGenAI;
@@ -25,9 +49,13 @@ export class GeminiProvider implements IAIProvider {
     options?: AICompletionOptions
   ): Promise<AICompletionResponse> {
     const primaryModel = options?.model || this.defaultModel;
-    const fallbackModels = [primaryModel, 'gemini-3.1-flash-lite'].filter(
-      (m, idx, arr) => arr.indexOf(m) === idx
-    );
+    const fallbackModels = [
+      primaryModel,
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
+      'gemini-2.0-flash',
+      'gemini-3.1-flash-lite',
+    ].filter((m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx);
 
     // Convert messages to Gemini format
     const systemInstruction = messages
@@ -44,7 +72,8 @@ export class GeminiProvider implements IAIProvider {
 
     let lastError: any = null;
 
-    for (const model of fallbackModels) {
+    for (let i = 0; i < fallbackModels.length; i++) {
+      const model = fallbackModels[i];
       try {
         const response = await this.client.models.generateContent({
           model,
@@ -70,15 +99,23 @@ export class GeminiProvider implements IAIProvider {
         };
       } catch (error: any) {
         lastError = error;
+        const rateLimited = isGeminiRateLimitError(error);
         logger.warn(
-          { model, status: error?.status, message: error?.message },
+          { model, status: error?.status, rateLimited, message: error?.message },
           'Gemini model generation failed, trying fallback if available'
         );
+
+        if (i < fallbackModels.length - 1) {
+          await sleep(rateLimited ? 500 : 150);
+        }
       }
     }
 
     logger.error({ lastError }, 'All Gemini fallback models exhausted');
-    throw lastError;
+    const friendlyMsg = formatFriendlyGeminiError(lastError);
+    const wrappedError: any = new Error(friendlyMsg);
+    wrappedError.status = isGeminiRateLimitError(lastError) ? 429 : (lastError?.status || 500);
+    throw wrappedError;
   }
 
   async chatStructured<T>(

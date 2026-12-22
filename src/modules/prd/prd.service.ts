@@ -195,14 +195,13 @@ export class PrdService {
 
       const revisedSectionMap = new Map<number, string>();
 
-      await Promise.all(
-        affectedSectionNumbers.map(async (secNum) => {
-          const existingSec = parsedPrev.sections.find((s) => s.number === secNum);
-          const secDef = PRD_STANDARD_SECTIONS.find((s) => s.number === secNum);
-          const secTitle = existingSec?.title || secDef?.title || `Seksi ${secNum}`;
-          const secExistingContent = existingSec?.content || `## ${secNum}. ${secTitle}\n(Belum ada konten spesifik)`;
+      for (const secNum of affectedSectionNumbers) {
+        const existingSec = parsedPrev.sections.find((s) => s.number === secNum);
+        const secDef = PRD_STANDARD_SECTIONS.find((s) => s.number === secNum);
+        const secTitle = existingSec?.title || secDef?.title || `Seksi ${secNum}`;
+        const secExistingContent = existingSec?.content || `## ${secNum}. ${secTitle}\n(Belum ada konten spesifik)`;
 
-          const revisePrompt = `REVISI TERFOKUS PADA SEKSI ${secNum} (${secTitle}) UNTUK PROYEK "${project.title}".
+        const revisePrompt = `REVISI TERFOKUS PADA SEKSI ${secNum} (${secTitle}) UNTUK PROYEK "${project.title}".
 
 DESKRIPSI PROYEK: ${project.summary || 'Tidak ada ringkasan'}
 
@@ -221,14 +220,13 @@ PETUNJUK REVISI KETAT (WAJIB DIIKUTI):
 3. MASUKKAN, PERTEGAS, dan PERBARUI seluruh revisi, endpoint, parameter keamanan, atau aturan baru yang diminta pengguna secara detail, mendalam, dan terstruktur.
 4. Awali output langsung dengan heading "## ${secNum}. ${secTitle}". Dilarang memberikan teks pengantar atau basa-basi sebelum atau sesudah seksi.`;
 
-          const res = await this.aiProvider.chat([sysMsg, { role: 'user', content: revisePrompt }]);
-          let revisedText = (res?.content || '').trim();
-          if (!revisedText.startsWith(`## ${secNum}.`)) {
-            revisedText = `## ${secNum}. ${secTitle}\n\n${revisedText}`;
-          }
-          revisedSectionMap.set(secNum, revisedText);
-        })
-      );
+        const res = await this.aiProvider.chat([sysMsg, { role: 'user', content: revisePrompt }]);
+        let revisedText = (res?.content || '').trim();
+        if (!revisedText.startsWith(`## ${secNum}.`)) {
+          revisedText = `## ${secNum}. ${secTitle}\n\n${revisedText}`;
+        }
+        revisedSectionMap.set(secNum, revisedText);
+      }
 
       // Reassemble document: keep ALL unaffected sections untouched
       const finalSections = parsedPrev.sections.map((sec) => {
