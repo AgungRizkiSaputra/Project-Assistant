@@ -195,13 +195,15 @@ export class PrdService {
 
       const revisedSectionMap = new Map<number, string>();
 
-      for (const secNum of affectedSectionNumbers) {
-        const existingSec = parsedPrev.sections.find((s) => s.number === secNum);
-        const secDef = PRD_STANDARD_SECTIONS.find((s) => s.number === secNum);
-        const secTitle = existingSec?.title || secDef?.title || `Seksi ${secNum}`;
-        const secExistingContent = existingSec?.content || `## ${secNum}. ${secTitle}\n(Belum ada konten spesifik)`;
+      if (affectedSectionNumbers.length <= 3) {
+        // Surgical mode for small 1-3 section revisions
+        for (const secNum of affectedSectionNumbers) {
+          const existingSec = parsedPrev.sections.find((s) => s.number === secNum);
+          const secDef = PRD_STANDARD_SECTIONS.find((s) => s.number === secNum);
+          const secTitle = existingSec?.title || secDef?.title || `Seksi ${secNum}`;
+          const secExistingContent = existingSec?.content || `## ${secNum}. ${secTitle}\n(Belum ada konten spesifik)`;
 
-        const revisePrompt = `REVISI TERFOKUS PADA SEKSI ${secNum} (${secTitle}) UNTUK PROYEK "${project.title}".
+          const revisePrompt = `REVISI TERFOKUS PADA SEKSI ${secNum} (${secTitle}) UNTUK PROYEK "${project.title}".
 
 DESKRIPSI PROYEK: ${project.summary || 'Tidak ada ringkasan'}
 
@@ -220,12 +222,81 @@ PETUNJUK REVISI KETAT (WAJIB DIIKUTI):
 3. MASUKKAN, PERTEGAS, dan PERBARUI seluruh revisi, endpoint, parameter keamanan, atau aturan baru yang diminta pengguna secara detail, mendalam, dan terstruktur.
 4. Awali output langsung dengan heading "## ${secNum}. ${secTitle}". Dilarang memberikan teks pengantar atau basa-basi sebelum atau sesudah seksi.`;
 
-        const res = await this.aiProvider.chat([sysMsg, { role: 'user', content: revisePrompt }]);
-        let revisedText = (res?.content || '').trim();
-        if (!revisedText.startsWith(`## ${secNum}.`)) {
-          revisedText = `## ${secNum}. ${secTitle}\n\n${revisedText}`;
+          const res = await this.aiProvider.chat([sysMsg, { role: 'user', content: revisePrompt }]);
+          let revisedText = (res?.content || '').trim();
+          if (!revisedText.startsWith(`## ${secNum}.`)) {
+            revisedText = `## ${secNum}. ${secTitle}\n\n${revisedText}`;
+          }
+          revisedSectionMap.set(secNum, revisedText);
         }
-        revisedSectionMap.set(secNum, revisedText);
+      } else {
+        // Cluster-batched mode for large multi-section revisions (max 3 AI calls total!)
+        const clusters: (1 | 2 | 3)[] = [1, 2, 3];
+        const activeClusters = clusters.filter((c) =>
+          affectedSectionNumbers.some(
+            (n) => PRD_STANDARD_SECTIONS.find((s) => s.number === n)?.cluster === c
+          )
+        );
+
+        logger.info(
+          { projectId, totalSections: affectedSectionNumbers.length, activeClusters },
+          'Using Cluster-Batched Revision Mode to stay within rate limits and serverless timeout'
+        );
+
+        await Promise.all(
+          activeClusters.map(async (clusterNum) => {
+            const clusterSecNums = affectedSectionNumbers.filter(
+              (n) => PRD_STANDARD_SECTIONS.find((s) => s.number === n)?.cluster === clusterNum
+            );
+
+            const targetListText = clusterSecNums
+              .map((n) => {
+                const def = PRD_STANDARD_SECTIONS.find((s) => s.number === n);
+                return `- ## ${n}. ${def?.title || `Seksi ${n}`}`;
+              })
+              .join('\n');
+
+            const existingSectionsText = clusterSecNums
+              .map((n) => {
+                const existingSec = parsedPrev.sections.find((s) => s.number === n);
+                const def = PRD_STANDARD_SECTIONS.find((s) => s.number === n);
+                return existingSec?.content || `## ${n}. ${def?.title || `Seksi ${n}`}\n(Belum ada konten spesifik)`;
+              })
+              .join('\n\n---\n\n');
+
+            const batchPrompt = `REVISI TERSTRUKTUR CLUSTER ${clusterNum} UNTUK PROYEK "${project.title}".
+
+DESKRIPSI PROYEK: ${project.summary || 'Tidak ada ringkasan'}
+
+SUMBER KEBENARAN ARSITEKTUR (${decisions.length} Keputusan Pengguna):
+${memoryContext}
+
+INSTRUKSI REVISI LENGKAP DARI PENGGUNA:
+"${revisionFeedback}"
+
+SEKSI YANG WAJIB DIREVISI PADA CLUSTER INI:
+${targetListText}
+
+KONTEN SEKSI SEBELUMNYA:
+${existingSectionsText}
+
+PETUNJUK REVISI KETAT (WAJIB DIIKUTI):
+1. Revisi dan perbarui HANYA seksi-seksi yang terdaftar di atas sesuai instruksi pengguna.
+2. Untuk seksi yang diminta "PERTAHANKAN + REVISI" atau "PERTAHANKAN SEBAGIAN", pertahankan detail teknis yang masih relevan dan tambahkan/perbarui bagian yang diminta.
+3. JANGAN meringkas menjadi poin-poin singkat. Berikan spesifikasi mendalam, tabel, DDL SQL, endpoint API, dan detail teknis lengkap.
+4. Awali SETIAP seksi persis dengan format heading: "## <nomor>. <judul>" (contoh: "## ${clusterSecNums[0]}. ${PRD_STANDARD_SECTIONS.find((s) => s.number === clusterSecNums[0])?.title || ''}") dan pisahkan antar seksi dengan "---".`;
+
+            const res = await this.aiProvider.chat([sysMsg, { role: 'user', content: batchPrompt }]);
+            const parsedBatch = parsePRDSections(res?.content || '');
+
+            for (const secNum of clusterSecNums) {
+              const found = parsedBatch.sections.find((s) => s.number === secNum);
+              if (found && found.content.trim()) {
+                revisedSectionMap.set(secNum, found.content.trim());
+              }
+            }
+          })
+        );
       }
 
       // Reassemble document: keep ALL unaffected sections untouched
@@ -441,6 +512,42 @@ FORMAT DOKUMEN BAGIAN 3 (Wajib sertakan seluruh 9 seksi berikut dengan detail me
     };
   }
 
+  private matchSectionsByKeyword(revisionFeedback: string): number[] {
+    const lower = revisionFeedback.toLowerCase();
+    const matched = new Set<number>();
+    if (/endpoint|api|rest|json|payload|route|post|get|put|delete|status code|response/i.test(lower)) matched.add(18);
+    if (/owasp|security|keamanan|rate limit|ddos|enkripsi|csrf|xss|sql injection|proteksi/i.test(lower)) matched.add(20);
+    if (/tabel|database|db|skema|sql|ddl|postgresql|rls|foreign key|kolom|relasi|schema/i.test(lower)) matched.add(17);
+    if (/auth|login|jwt|token|session|oauth|registrasi|password|verifikasi/i.test(lower)) matched.add(19);
+    if (/ui|ux|desain|tampilan|tema|warna|layout|komponen|wireframe|mockup/i.test(lower)) matched.add(11);
+    if (/design system|palette|typography|spacing|token/i.test(lower)) matched.add(12);
+    if (/halaman|page|screen|empty state|loading state/i.test(lower)) matched.add(13);
+    if (/responsif|mobile|tablet|breakpoint/i.test(lower)) matched.add(14);
+    if (/arsitektur|architecture|microservice|monolith|queue|realtime/i.test(lower)) matched.add(15);
+    if (/tech stack|technology stack|teknologi|framework|library/i.test(lower)) matched.add(16);
+    if (/persona|user persona|pengguna|target audience|profil/i.test(lower)) matched.add(4);
+    if (/fitur|functional|moscow|fr-\d+|fungsional/i.test(lower)) matched.add(6);
+    if (/non-functional|nfr|latency|uptime|sla|concurrent/i.test(lower)) matched.add(7);
+    if (/role|peran|hak akses|rbac|permission/i.test(lower)) matched.add(8);
+    if (/alur|workflow|journey|mermaid|langkah/i.test(lower)) matched.add(9);
+    if (/bisnis|business logic|validasi|transisi status/i.test(lower)) matched.add(10);
+    if (/error|edge case|penanganan error/i.test(lower)) matched.add(21);
+    if (/third[- ]party|integrasi|integration|payment gateway|midtrans|stripe|webhook/i.test(lower)) matched.add(22);
+    if (/performa|performance|cache|caching|skalabilitas/i.test(lower)) matched.add(23);
+    if (/seo|aksesibilitas|accessibility|wcag/i.test(lower)) matched.add(24);
+    if (/test|pengujian|unit test|e2e|qa/i.test(lower)) matched.add(25);
+    if (/acceptance|gherkin|skenario|given.*when.*then/i.test(lower)) matched.add(26);
+    if (/deploy|deployment|docker|ci\/cd|env|hosting/i.test(lower)) matched.add(27);
+    if (/risiko|risk|asumsi|dependensi|dependencies/i.test(lower)) matched.add(28);
+    if (/roadmap|sprint|milestone|timeline|jadwal/i.test(lower)) matched.add(29);
+    if (/problem|masalah|pain point/i.test(lower)) matched.add(3);
+    if (/visi|vision|objective|tujuan|goal/i.test(lower)) matched.add(2);
+    if (/scope|lingkup|in scope|out of scope/i.test(lower)) matched.add(5);
+    if (/overview|latar belakang|model bisnis/i.test(lower)) matched.add(1);
+
+    return Array.from(matched).sort((a, b) => a - b);
+  }
+
   /**
    * Identify which PRD sections (1-29) are affected by a user's revision feedback
    */
@@ -450,6 +557,13 @@ FORMAT DOKUMEN BAGIAN 3 (Wajib sertakan seluruh 9 seksi berikut dengan detail me
   ): Promise<number[]> {
     if (targetSectionNumber && targetSectionNumber >= 1 && targetSectionNumber <= 29) {
       return [targetSectionNumber];
+    }
+
+    // If the user explicitly names 4+ sections in a structured revision prompt,
+    // use local keyword matching directly to save an AI API call.
+    const heuristicMatches = this.matchSectionsByKeyword(revisionFeedback);
+    if (heuristicMatches.length >= 4) {
+      return heuristicMatches;
     }
 
     const sectionsOverview = PRD_STANDARD_SECTIONS.map((s) => `${s.number}. ${s.title}`).join('\n');
@@ -489,41 +603,8 @@ Format output: Berikan HANYA JSON array nomor seksi, contoh: [18, 20]`,
       logger.warn({ err }, 'Failed to parse AI identified affected sections, using keyword heuristic');
     }
 
-    // Heuristic keyword matching
-    const lower = revisionFeedback.toLowerCase();
-    const matched = new Set<number>();
-    if (/endpoint|api|rest|json|payload|route|post|get|put|delete|status code|response/i.test(lower)) matched.add(18);
-    if (/owasp|security|keamanan|rate limit|ddos|enkripsi|csrf|xss|sql injection|proteksi/i.test(lower)) matched.add(20);
-    if (/tabel|database|db|skema|sql|ddl|postgresql|rls|foreign key|kolom|relasi/i.test(lower)) matched.add(17);
-    if (/auth|login|jwt|token|session|oauth|registrasi|password|verifikasi/i.test(lower)) matched.add(19);
-    if (/ui|ux|desain|tampilan|tema|warna|layout|komponen|wireframe|mockup/i.test(lower)) matched.add(11);
-    if (/design system|palette|typography|spacing|token/i.test(lower)) matched.add(12);
-    if (/halaman|page|screen|empty state|loading state/i.test(lower)) matched.add(13);
-    if (/responsif|mobile|tablet|breakpoint/i.test(lower)) matched.add(14);
-    if (/arsitektur|architecture|microservice|monolith|queue|realtime/i.test(lower)) matched.add(15);
-    if (/tech stack|teknologi|framework|library/i.test(lower)) matched.add(16);
-    if (/persona|user|pengguna|target audience|profil/i.test(lower)) matched.add(4);
-    if (/fitur|functional|moscow|fr-\d+|fungsional/i.test(lower)) matched.add(6);
-    if (/non-functional|nfr|latency|uptime|sla|concurrent/i.test(lower)) matched.add(7);
-    if (/role|peran|hak akses|rbac|permission/i.test(lower)) matched.add(8);
-    if (/alur|workflow|journey|mermaid|langkah/i.test(lower)) matched.add(9);
-    if (/bisnis|business logic|validasi|transisi status/i.test(lower)) matched.add(10);
-    if (/error|edge case|penanganan error/i.test(lower)) matched.add(21);
-    if (/third-party|integrasi|payment gateway|midtrans|stripe|webhook/i.test(lower)) matched.add(22);
-    if (/performa|performance|cache|caching|skalabilitas/i.test(lower)) matched.add(23);
-    if (/seo|aksesibilitas|wcag/i.test(lower)) matched.add(24);
-    if (/test|pengujian|unit test|e2e|qa/i.test(lower)) matched.add(25);
-    if (/acceptance|gherkin|skenario|given.*when.*then/i.test(lower)) matched.add(26);
-    if (/deploy|deployment|docker|ci\/cd|env|hosting/i.test(lower)) matched.add(27);
-    if (/risiko|risk|asumsi|dependensi/i.test(lower)) matched.add(28);
-    if (/roadmap|sprint|milestone|timeline|jadwal/i.test(lower)) matched.add(29);
-    if (/problem|masalah|pain point/i.test(lower)) matched.add(3);
-    if (/visi|objective|tujuan|goal/i.test(lower)) matched.add(2);
-    if (/scope|lingkup|in scope|out of scope/i.test(lower)) matched.add(5);
-    if (/overview|latar belakang|model bisnis/i.test(lower)) matched.add(1);
-
-    if (matched.size > 0) {
-      return Array.from(matched).sort((a, b) => a - b);
+    if (heuristicMatches.length > 0) {
+      return heuristicMatches;
     }
 
     return [1];
