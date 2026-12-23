@@ -109,19 +109,21 @@ export function getPhaseMetadata(phase: DiscoveryPhase): PhaseMetadata {
 
 export function getPhasePromptInstruction(phase: DiscoveryPhase, projectTitle: string, projectSummary: string): string {
   const meta = getPhaseMetadata(phase);
-  
+  const summaryNote = projectSummary ? ` (${projectSummary})` : '';
+
   switch (phase) {
     case 'PHASE_1_IDEA':
       return `FASE 1: IDEA DISCOVERY & VALUE PROPOSITION
 Tujuan: Memahami ide dasar dan arah produk.
+Konteks Produk: "${projectTitle}"${summaryNote}
 Aspek yang wajib digali secara bertahap dan adaptif:
-- Jenis produk / platform: Website, Web App, Mobile App, Desktop App, SaaS, Cross-platform, atau Custom.
+- Jenis produk / platform yang paling cocok dengan deskripsi produk di atas (misal: Browser Extension, Web App, Mobile App, Desktop App, SaaS, atau kombinasi).
 - Tujuan utama proyek & problem statement inti yang ingin diselesaikan.
-- Target pengguna spesifik (Individual/B2C, Business/B2B, Enterprise, Community, atau Niche).
+- Target pengguna spesifik yang paling membutuhkan solusi ini.
 - Solusi utama & keunikan/nilai pembeda (Unique Value Proposition) produk.
 
-Hasilkan SATU pertanyaan terarah (question) dengan 3-5 opsi dinamis yang sangat relevan dengan jenis produk "${projectTitle}".
-Tentukan apakah pertanyaan multiSelect (misal target pengguna bisa B2C & B2B) atau single (misal platform utama).
+Hasilkan SATU pertanyaan terarah (question) dengan 3-5 opsi dinamis yang sangat relevan dan spesifik dengan deskripsi produk "${projectTitle}".
+Tentukan apakah pertanyaan multiSelect (misal target pengguna bisa beberapa segmen) atau single (misal platform utama).
 Sertakan rekomendasi AI (aiRecommendation) yang beralasan kuat.`;
 
     case 'PHASE_2_PRODUCT':
