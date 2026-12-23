@@ -473,6 +473,17 @@ Format output JSON WAJIB:
     let project = await projectsService.getProjectById(id, user.id);
     if (!project) return reply.code(404).send({ error: 'Project not found' });
 
+    // Auto-recover stale lock if a previous serverless turn timed out (> 45s)
+    if (project.is_locked) {
+      const lockAgeMs = Date.now() - new Date(project.updated_at || 0).getTime();
+      if (lockAgeMs >= 45_000) {
+        logger.warn({ projectId: id, lockAgeMs }, 'Auto-unlocking stale project lock on getProjectDetail');
+        await projectsService.setProjectLock(id, false);
+        project = await projectsService.getProjectById(id, user.id);
+        if (!project) return reply.code(404).send({ error: 'Project not found' });
+      }
+    }
+
     // If project doesn't have an active question yet and not in Phase 8, auto-generate initial question
     const hasQuestion = Boolean(
       (project as any).phase_data?.activeQuestion?.options?.length
@@ -524,7 +535,14 @@ Format output JSON WAJIB:
     if (!project) return reply.code(404).send({ error: 'Project not found' });
 
     if (project.is_locked) {
-      return reply.code(429).send({ error: 'AI is currently processing another turn for this project' });
+      const lockAgeMs = Date.now() - new Date(project.updated_at || 0).getTime();
+      if (lockAgeMs < 45_000) {
+        return reply.code(429).send({
+          error: 'AI sedang memproses permintaan sebelumnya untuk proyek ini. Tunggu beberapa detik lalu coba lagi.',
+        });
+      }
+      logger.warn({ projectId: id, lockAgeMs }, 'Recovering stale project lock before processing discovery message');
+      await projectsService.setProjectLock(id, false);
     }
 
     try {
@@ -542,7 +560,8 @@ Format output JSON WAJIB:
       };
     } catch (err: any) {
       logger.error({ err, projectId: id }, 'Discovery API error');
-      return reply.code(500).send({ error: err.message });
+      const status = err?.status === 429 ? 429 : 500;
+      return reply.code(status).send({ error: err.message });
     } finally {
       await projectsService.setProjectLock(id, false);
     }
